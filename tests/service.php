@@ -1,6 +1,6 @@
 <?php
 // Isolated synthetic contract tests: no Jenkins request and no AD access.
-putenv('ADCONSULTA_DIRECTORY_SERVER=dc.example.test');
+putenv('ADCONSULTA_DIRECTORY_SERVER=dc.example.invalid');
 require $argv[1] . '/inc/service.php';
 $passed = 0;
 function check($condition, $name) {
@@ -39,11 +39,11 @@ check(PluginAdconsultaService::queryType('single') === 'single', 'single mode');
 check(PluginAdconsultaService::queryType('report') === 'report', 'report mode');
 rejects(static function () { PluginAdconsultaService::queryType('all;bad'); }, 'invalid mode');
 $row = $result['data']; $row['display_name'] = 'Conta sintética';
-$reportRequest = ['id' => $id, 'username' => '', 'query_type' => 'report'];
+$reportRequest = ['id' => $id, 'username' => '', 'query_type' => 'report', 'directory_server' => 'dc.example.invalid'];
 $report = ['schema_version' => 1, 'query_type' => 'report', 'request_id' => $id, 'query_username' => '', 'status' => 'ok',
-    'queried_at' => '2026-01-01T00:00:00Z', 'data' => ['rows' => [$row], 'total' => 1], 'error' => null];
+    'queried_at' => '2026-01-01T00:00:00Z', 'data' => ['rows' => [$row], 'total' => 1, 'directory_server' => 'dc.example.invalid'], 'error' => null];
 check(PluginAdconsultaService::validateResult($report, $reportRequest) === $report, 'valid report');
-$empty = $report; $empty['data'] = ['rows' => [], 'total' => 0];
+$empty = $report; $empty['data'] = ['rows' => [], 'total' => 0, 'directory_server' => 'dc.example.invalid'];
 check(PluginAdconsultaService::validateResult($empty, $reportRequest) === $empty, 'empty report');
 foreach (['total','duplicates','disabled','never_expires','wrong_mode','invalid_calendar','missing_name','oversize'] as $case) {
     $bad = $report;
@@ -54,7 +54,7 @@ foreach (['total','duplicates','disabled','never_expires','wrong_mode','invalid_
     if ($case === 'wrong_mode') $bad['query_type'] = 'single';
     if ($case === 'invalid_calendar') $bad['data']['rows'][0]['password_expiry_utc'] = '2026-99-99T00:00:00Z';
     if ($case === 'missing_name') unset($bad['data']['rows'][0]['display_name']);
-    if ($case === 'oversize') $bad['data'] = ['rows' => array_fill(0,5001,$row), 'total' => 5001];
+    if ($case === 'oversize') { $bad['data']['rows'] = array_fill(0,5001,$row); $bad['data']['total'] = 5001; }
     rejects(static function () use ($bad,$reportRequest) { PluginAdconsultaService::validateResult($bad,$reportRequest); }, 'report rejects ' . $case);
 }
 foreach (['=SUM(A1)', '+1', '-1', '@cmd', "\tcmd", '  =cmd'] as $value) { check(PluginAdconsultaService::csvCell($value) === "'" . $value, 'CSV formula safe'); }
@@ -67,7 +67,7 @@ check(count($header) === 6 && count($line) === 6, 'CSV stable columns');
 check($line[0] === "'=formula", 'CSV injection neutralized');
 check($line[3] === '01/01/2026 09:00:00' && $line[5] === 'America/Sao_Paulo', 'CSV explicit timezone');
 $extended = $result;
-$extended['data'] += ['locked_out' => false, 'last_logon_utc' => '2026-01-15T12:00:00Z', 'last_bad_password_utc' => null, 'account_lockout_utc' => null, 'directory_server' => 'dc.example.test'];
+$extended['data'] += ['locked_out' => false, 'last_logon_utc' => '2026-01-15T12:00:00Z', 'last_bad_password_utc' => null, 'account_lockout_utc' => null, 'directory_server' => 'dc.example.invalid'];
 check(PluginAdconsultaService::validateResult($extended, $r) === $extended, 'valid account diagnostics');
 foreach (['locked_out' => 'false', 'last_logon_utc' => '2026-99-99T00:00:00Z', 'last_bad_password_utc' => 0, 'account_lockout_utc' => 'not-a-date', 'directory_server' => 'unexpected'] as $key => $value) {
     $bad = $extended; $bad['data'][$key] = $value;
@@ -75,4 +75,43 @@ foreach (['locked_out' => 'false', 'last_logon_utc' => '2026-99-99T00:00:00Z', '
 }
 $bad = $extended; unset($bad['data']['last_bad_password_utc']);
 rejects(static function () use ($bad,$r) { PluginAdconsultaService::validateResult($bad,$r); }, 'reject missing diagnostic timestamp');
+foreach ([$report, $empty] as $fixture) {
+    foreach ([null, '', 'other.example.invalid'] as $server) {
+        $bad = $fixture;
+        if ($server === null) unset($bad['data']['directory_server']); else $bad['data']['directory_server'] = $server;
+        rejects(static function () use ($bad, $reportRequest) { PluginAdconsultaService::validateResult($bad, $reportRequest); }, 'reject report missing/mismatched DC');
+    }
+    $badRequest = $reportRequest; unset($badRequest['directory_server']);
+    rejects(static function () use ($fixture, $badRequest) { PluginAdconsultaService::validateResult($fixture, $badRequest); }, 'reject unbound report request');
+}
+putenv('ADCONSULTA_DIRECTORY_SERVER=changed.example.invalid');
+rejects(static function () use ($report, $reportRequest) { PluginAdconsultaService::validateResult($report, $reportRequest); }, 'reject report after operator DC change');
+putenv('ADCONSULTA_DIRECTORY_SERVER=dc.example.invalid');
+// Exercise the actual cached display/export gates, without any HTTP request.
+class Session { public static function getLoginUserID() { return 42; } }
+define('GLPI_DOC_DIR', sys_get_temp_dir() . '/ad-provenance-' . bin2hex(random_bytes(8)));
+$fixtureDir = GLPI_DOC_DIR . '/_plugins/adconsulta';
+mkdir($fixtureDir, 0700, true);
+$_SESSION = ['adconsulta_owner' => 'synthetic-session-owner'];
+$cached = $reportRequest + ['actor' => 42, 'owner' => hash('sha256', $_SESSION['adconsulta_owner']),
+    'response' => ['state' => 'done', 'result' => $report]];
+$fixturePath = $fixtureDir . '/' . $id . '.json';
+try {
+    file_put_contents($fixturePath, json_encode($cached));
+    check(PluginAdconsultaService::poll($id)['result'] === $report, 'valid cached report displayed');
+    check(PluginAdconsultaService::reportForDownload($id) === [$report['data']['rows'][0]], 'valid report exported');
+    foreach ([null, 'other.example.invalid'] as $server) {
+        $bad = $cached;
+        if ($server === null) unset($bad['response']['result']['data']['directory_server']);
+        else $bad['response']['result']['data']['directory_server'] = $server;
+        file_put_contents($fixturePath, json_encode($bad));
+        rejects(static function () use ($id) { PluginAdconsultaService::poll($id); }, 'cached report provenance checked before display');
+        rejects(static function () use ($id) { PluginAdconsultaService::reportForDownload($id); }, 'cached report provenance checked before export');
+    }
+} finally {
+    foreach (new DirectoryIterator($fixtureDir) as $file) { if ($file->isFile()) unlink($file->getPathname()); }
+    rmdir($fixtureDir); rmdir(GLPI_DOC_DIR . '/_plugins'); rmdir(GLPI_DOC_DIR);
+}
+$serviceSource = file_get_contents($argv[1] . '/inc/service.php');
+check(strpos($serviceSource, "'DIRECTORY_SERVER' => \$r['directory_server']") !== false, 'request submits its bound DC');
 echo 'TOTAL ' . $passed . "\n";

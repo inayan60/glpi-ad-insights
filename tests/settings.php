@@ -146,10 +146,26 @@ Config::$values['allowed_profiles'] = [99]; Config::$values['jenkins_token'] = '
 check(PluginAdconsultaSettings::overrides()['allowed_profiles'] === [7], 'overrides ignore raw profile field');
 check(PluginAdconsultaSettings::overrides()['jenkins_token'] === $new, 'overrides ignore raw database token');
 $writes = Config::$writes;
-$test = PluginAdconsultaSettings::test(['jenkins_url' => 'https://proposed.example.invalid', 'jenkins_token' => '']);
-$call = PluginAdconsultaService::$calls[0];
+foreach (['https://proposed.example.invalid', 'https://jenkins.example.invalid:444', 'http://jenkins.example.invalid'] as $url) {
+    foreach (['', null] as $blank) {
+        $proposal = ['jenkins_url' => $url];
+        if ($blank !== null) $proposal['jenkins_token'] = $blank;
+        $callsBefore = count(PluginAdconsultaService::$calls);
+        rejects(function () use ($proposal) { PluginAdconsultaSettings::test($proposal); }, 'cross-origin test requires fresh token');
+        rejects(function () use ($proposal) { PluginAdconsultaSettings::save($proposal); }, 'cross-origin save requires fresh token');
+        check(count(PluginAdconsultaService::$calls) === $callsBefore && Config::$writes === $writes, 'old token never transmitted or rebound cross-origin');
+    }
+}
+foreach (['https://JENKINS.example.invalid:443/other', 'https://jenkins.example.invalid/other'] as $url) {
+    PluginAdconsultaSettings::test(['jenkins_url' => $url, 'jenkins_token' => '']);
+    $call = end(PluginAdconsultaService::$calls);
+    check($call[3]['jenkins_token'] === $new, 'same-origin path/case/default-port change preserves token');
+}
+$fresh = 'fixture-secret:FreshOrigin!9';
+$test = PluginAdconsultaSettings::test(['jenkins_url' => 'https://proposed.example.invalid', 'jenkins_token' => $fresh]);
+$call = end(PluginAdconsultaService::$calls);
 check($call[0] === '/job/TI/job/Consulta-AD/api/json?tree=name,buildable' && $call[1] === null && $call[2] === false, 'test uses job GET only');
-check($call[3]['jenkins_url'] === 'https://proposed.example.invalid' && $call[3]['jenkins_token'] === $new, 'test uses unsaved proposal and existing token');
+check($call[3]['jenkins_url'] === 'https://proposed.example.invalid' && $call[3]['jenkins_token'] === $fresh && $call[3]['jenkins_token'] !== $new, 'cross-origin test uses only fresh supplied token');
 check(Config::$writes === $writes && Config::$values['jenkins_url'] !== 'https://proposed.example.invalid', 'test does not save');
 check(array_keys($test) === ['message'] && strpos(json_encode($test), 'fixture-secret') === false, 'test returns message only');
 PluginAdconsultaService::$response['body'] = '{"name":"fixture-secret echoed upstream","buildable":false}';
@@ -169,6 +185,12 @@ rejects(function () { PluginAdconsultaSettings::save(['allowed_profiles' => [99]
 PluginAdconsultaSettings::save(['allowed_profiles' => []]);
 check(PluginAdconsultaService::config()['allowed_profiles'] === [], 'empty list overrides file policy');
 check(PluginAdconsultaSettings::overrides()['jenkins_token'] === $new, 'profile changes preserve token');
+PluginAdconsultaService::$fail = false;
+PluginAdconsultaSettings::save(['jenkins_url' => 'https://proposed.example.invalid', 'jenkins_token' => $fresh]);
+check(PluginAdconsultaService::config()['jenkins_url'] === 'https://proposed.example.invalid'
+    && PluginAdconsultaSettings::overrides()['jenkins_token'] === $fresh, 'cross-origin save binds only fresh token');
+PluginAdconsultaSettings::save(['jenkins_url' => $current['jenkins_url'], 'jenkins_token' => $new]);
+check(PluginAdconsultaSettings::overrides()['jenkins_token'] === $new, 'return to original origin also supplies token explicitly');
 Config::$values['allowed_profiles_json'] = 'broken';
 rejects(function () { PluginAdconsultaSettings::overrides(); }, 'corrupt stored profile list fails closed');
 Config::$fail = true;

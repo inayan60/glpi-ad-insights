@@ -120,6 +120,16 @@ class PluginAdconsultaSettings
         }
         $token = array_key_exists('jenkins_token', $input) ? $input['jenkins_token'] : '';
         if ($token === '') {
+            // A saved credential belongs to its origin, not to an unsaved URL proposal.
+            $origin = static function ($value) {
+                $p = is_string($value) ? parse_url($value) : false;
+                if (!$p || empty($p['scheme']) || empty($p['host'])) { return null; }
+                $scheme = strtolower($p['scheme']);
+                return [$scheme, strtolower($p['host']), $p['port'] ?? ($scheme === 'https' ? 443 : 80)];
+            };
+            if ($origin($url) !== $origin($current['jenkins_url'] ?? null)) {
+                throw new InvalidArgumentException('Informe um novo token ao alterar a origem do Jenkins (protocolo, host ou porta).');
+            }
             $token = $current['jenkins_token'] ?? '';
         }
         if (!is_string($token) || $token === '' || strlen($token) > 256 || preg_match('/[\s\x00-\x20\x7f]/', $token)) {

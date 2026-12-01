@@ -22,7 +22,7 @@ $global:AdRunnerfixture = @()
 $global:AdRunnerExpectedUsername = 'test.user'
 $global:AdRunnerExpectedType = 'single'
 $global:AdRunnermoduleCalls = 0
-$env:ADCONSULTA_DIRECTORY_SERVER = 'dc.example.test'
+$env:ADCONSULTA_DIRECTORY_SERVER = 'dc.example.invalid'
 $validId = 'a0b1c2d3-1111-4222-8333-0123456789ab'
 
 function Assert-True {
@@ -50,7 +50,7 @@ function Get-ADUser {
         Assert-True ($LDAPFilter -ceq ('(sAMAccountName={0})' -f $global:AdRunnerExpectedUsername)) 'Not an exact allowlisted username lookup.'
         Assert-True ($ResultSetSize -eq 2) 'Unbounded query.'
     }
-    Assert-True ($Server -eq 'dc.example.test') 'Wrong AD endpoint/instance port.'
+    Assert-True ($Server -eq 'dc.example.invalid') 'Wrong AD endpoint/instance port.'
     Assert-True ($Properties -contains 'pwdLastSet' -and $Properties -contains 'msDS-UserPasswordExpiryTimeComputed') 'Missing attributes.'
     if ($global:AdRunnerqueryFail) {
         # Simulate a provider emitting a partial page before it fails.
@@ -76,25 +76,27 @@ function New-Fixture {
     }
 }
 function Invoke-Case {
-    param([string]$User = 'test.user', [string]$Id = $validId, [string]$By = 'glpi-42', [switch]$FromEnvironment, [string]$Type = 'single')
+    param([string]$User = 'test.user', [string]$Id = $validId, [string]$By = 'glpi-42', [switch]$FromEnvironment, [string]$Type = 'single', [AllowEmptyString()][string]$ExpectedServer = 'dc.example.invalid')
     $global:AdRunnerExpectedUsername = $User
     $global:AdRunnerExpectedType = $Type
     if ($FromEnvironment) {
-        $saved = @($env:USERNAME_TO_QUERY, $env:REQUEST_ID, $env:REQUESTED_BY, $env:QUERY_TYPE)
+        $saved = @($env:USERNAME_TO_QUERY, $env:REQUEST_ID, $env:REQUESTED_BY, $env:QUERY_TYPE, $env:DIRECTORY_SERVER)
         try {
             $env:USERNAME_TO_QUERY = $User
             $env:REQUEST_ID = $Id
             $env:REQUESTED_BY = $By
             $env:QUERY_TYPE = $Type
+            $env:DIRECTORY_SERVER = $ExpectedServer
             $output = @(& $target)
         } finally {
             $env:USERNAME_TO_QUERY = $saved[0]
             $env:REQUEST_ID = $saved[1]
             $env:REQUESTED_BY = $saved[2]
             $env:QUERY_TYPE = $saved[3]
+            $env:DIRECTORY_SERVER = $saved[4]
         }
     } else {
-        $output = @(& $target -Username $User -RequestId $Id -RequestedBy $By -QueryType $Type)
+        $output = @(& $target -Username $User -RequestId $Id -RequestedBy $By -QueryType $Type -DirectoryServer $ExpectedServer)
     }
     Assert-True ($output.Count -eq 0) 'PII or unwanted console output.'
     $file = Join-Path $work 'resultado.json'
@@ -208,6 +210,7 @@ try {
         $r = Invoke-Case -User '' -Type report -FromEnvironment
         Assert-True ($r.status -eq 'ok' -and $null -eq $r.error -and $r.query_type -ceq 'report') 'Report failed.'
         Assert-True ($r.data.rows -is [array] -and $r.data.rows.Count -eq $count -and $r.data.total -eq $count) 'Report rows must always be an array with exact total.'
+        Assert-True ($r.data.directory_server -ceq 'dc.example.invalid') 'Report lost DC provenance.'
         if ($count -gt 0) {
             Assert-True ($r.data.rows[0].display_name -ceq $global:AdRunnerfixture[0].DisplayName) 'DisplayName UTF-8 damaged.'
             Assert-True ((@($r.data.rows[0].PSObject.Properties.Name | Sort-Object) -join ',') -eq 'display_name,enabled,expiry_state,last_password_change_utc,must_change_password,name,password_expired,password_expiry_utc,password_never_expires,sam_account_name') 'Wrong report row contract.'
@@ -276,7 +279,7 @@ try {
     Assert-True ($r.data.locked_out -is [bool] -and -not $r.data.locked_out) 'Unlocked account misrepresented.'
     Assert-True ($r.data.last_logon_utc -eq '2026-01-15T12:00:00.0000000Z') 'Wrong last logon UTC.'
     Assert-True ($null -eq $r.data.last_bad_password_utc -and $null -eq $r.data.account_lockout_utc) 'Absent security timestamps became dates.'
-    Assert-True ($r.data.directory_server -eq 'dc.example.test') 'Lost DC provenance.'
+    Assert-True ($r.data.directory_server -eq 'dc.example.invalid') 'Lost DC provenance.'
     $global:AdRunnerfixture[0].LockedOut = $true
     $global:AdRunnerfixture[0].lockoutTime = $global:AdRunnerfixture[0].lastLogon
     $global:AdRunnerfixture[0].badPasswordTime = $global:AdRunnerfixture[0].lastLogon
@@ -284,13 +287,24 @@ try {
     Assert-True ($r.data.locked_out -eq $true) 'Locked account misrepresented.'
     Assert-True ($r.data.account_lockout_utc -eq $r.data.last_logon_utc -and $r.data.last_bad_password_utc -eq $r.data.last_logon_utc) 'Security dates damaged.'
     $before = $global:AdRunnercalls
-    foreach ($badEndpoint in @('', 'bad host', '../dc', 'dc.example.test:9389')) {
+    foreach ($badEndpoint in @('', 'bad host', '../dc', 'dc.example.invalid:9389')) {
         $env:ADCONSULTA_DIRECTORY_SERVER = $badEndpoint
         $r = Invoke-Case
         Assert-True ($r.status -eq 'error' -and $r.error.code -eq 'INVALID_DIRECTORY_SERVER') 'Invalid endpoint accepted.'
     }
     Assert-True ($global:AdRunnercalls -eq $before) 'Invalid endpoint reached AD.'
-    $env:ADCONSULTA_DIRECTORY_SERVER = 'dc.example.test'
+    $env:ADCONSULTA_DIRECTORY_SERVER = 'dc.example.invalid'
+    foreach ($type in @('single', 'report')) {
+        $before = $global:AdRunnercalls
+        $user = if ($type -ceq 'report') { '' } else { 'test.user' }
+        foreach ($server in @('', 'other.example.invalid', 'bad host')) {
+            foreach ($viaEnv in @($false, $true)) {
+                $r = Invoke-Case -User $user -Type $type -ExpectedServer $server -FromEnvironment:$viaEnv
+                Assert-True ($r.status -eq 'error' -and $r.error.code -eq 'DIRECTORY_SERVER_MISMATCH' -and $null -eq $r.data) 'Mismatched request endpoint accepted.'
+                Assert-True ($global:AdRunnercalls -eq $before) 'Mismatched request endpoint reached Get-ADUser.'
+            }
+        }
+    }
     Write-Output ('PASS: PowerShell {0}; {1} legacy assertions; {2} total assertions; no AD/network calls.' -f $PSVersionTable.PSVersion, $legacyChecks, $global:AdRunnerchecks)
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force

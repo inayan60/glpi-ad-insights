@@ -171,10 +171,10 @@ class PluginAdconsultaService
         $_SESSION['adconsulta_last_start'] = time();
         $r = ['id' => self::newId(), 'username' => $username, 'actor' => (int) Session::getLoginUserID(),
             'owner' => self::owner(), 'created' => time(), 'build' => null, 'queue' => null, 'state' => 'submitting',
-            'query_type' => $type, 'integration_hash' => self::integrationHash()];
+            'query_type' => $type, 'directory_server' => self::directoryServer(), 'integration_hash' => self::integrationHash()];
         self::store($r); self::audit($r, 'requested');
         try {
-            $response = self::http(self::jobPath() . '/buildWithParameters', ['USERNAME' => $username, 'QUERY_TYPE' => $type, 'REQUEST_ID' => $r['id'], 'REQUESTED_BY' => 'glpi:' . $r['actor']]);
+            $response = self::http(self::jobPath() . '/buildWithParameters', ['USERNAME' => $username, 'QUERY_TYPE' => $type, 'DIRECTORY_SERVER' => $r['directory_server'], 'REQUEST_ID' => $r['id'], 'REQUESTED_BY' => 'glpi:' . $r['actor']]);
             $location = $response['headers']['location'] ?? '';
             $base = parse_url(rtrim(self::config()['jenkins_url'], '/'));
             $q = parse_url($location);
@@ -199,6 +199,10 @@ class PluginAdconsultaService
             if ($result['status'] === 'not_found') { throw new RuntimeException('O relatório devolveu um estado inválido.'); }
             if ($result['status'] !== 'ok') { return $result; }
             $d = $result['data'] ?? null;
+            if (empty($r['directory_server']) || $r['directory_server'] !== self::directoryServer()
+                || !is_array($d) || ($d['directory_server'] ?? null) !== $r['directory_server']) {
+                throw new RuntimeException('O relatório não corresponde ao controlador configurado nesta consulta.');
+            }
             if (!is_array($d) || !is_array($d['rows'] ?? null) || !is_int($d['total'] ?? null)
                 || $d['total'] !== count($d['rows']) || $d['total'] > 5000 || array_values($d['rows']) !== $d['rows']) {
                 throw new RuntimeException('O agente devolveu um relatório incompleto.');
@@ -250,7 +254,10 @@ class PluginAdconsultaService
     public static function poll($id)
     {
         $r = self::load($id);
-        if (!empty($r['response'])) { return $r['response']; }
+        if (!empty($r['response'])) {
+            if (($r['response']['state'] ?? '') === 'done') { self::validateResult($r['response']['result'], $r); }
+            return $r['response'];
+        }
         if (isset($r['integration_hash']) && !hash_equals($r['integration_hash'], self::integrationHash())) {
             throw new RuntimeException('A configuração do Jenkins mudou desde o início. Confira a execução anterior antes de iniciar outra.');
         }

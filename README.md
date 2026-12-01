@@ -9,6 +9,7 @@ Centralizar consultas evita distribuir acesso administrativo ao diretório para 
 - Consulta individual por sAMAccountName, com validação estrita de entrada.
 - Situação da conta, exigência de troca de senha, expiração e indicadores de bloqueio.
 - Relatório de contas habilitadas com expiração de senha ativada; limite de 5.000 linhas, sem retornar relatório parcial quando excedido.
+- **Escopo do relatório: diretório inteiro acessível no DC configurado.** Não há `SearchBase` imposto pelo código nem filtro por OU ou entidade GLPI. O limite de linhas protege o tamanho da resposta, não restringe autorização ou escopo organizacional. Só habilite o relatório para perfis autorizados a esse conjunto de dados; se precisar limitar por OU, implemente e valide um SearchBase administrado antes de usar.
 - Filtro local, paginação e CSV completo com neutralização de fórmulas de planilha.
 - Controle por perfil ativo do GLPI, CSRF e resultados vinculados ao usuário e à sessão.
 - Token Jenkins cifrado via GLPIKey quando salvo pela interface; nunca devolvido ao navegador.
@@ -40,7 +41,7 @@ Os testes locais não carregam GLPI real, não abrem conexão Jenkins/AD e não 
 
 ## Configuração do laboratório
 
-Não há endereço, identidade ou credencial utilizável por padrão. Exemplos são fictícios: `https://jenkins.example.invalid`, `dc.example.test` e `192.0.2.10`.
+Não há endereço, identidade ou credencial utilizável por padrão. Exemplos são fictícios: `https://jenkins.example.invalid`, `dc.example.invalid` e `192.0.2.10`.
 
 ### 1. Agente e job Jenkins
 
@@ -50,11 +51,15 @@ Prepare um agente Windows dedicado, com identidade de serviço de privilégio m�
 | --- | --- |
 | `ADCONSULTA_AGENT_HOST` | Nome exato do computador autorizado; comparado com `COMPUTERNAME` |
 | `ADCONSULTA_AGENT_SID` | SID exato da identidade de serviço autorizada |
-| `ADCONSULTA_DIRECTORY_SERVER` | Endpoint do DC, sem protocolo ou porta; por exemplo `dc.example.test` |
+| `ADCONSULTA_DIRECTORY_SERVER` | Endpoint do DC, sem protocolo ou porta; por exemplo `dc.example.invalid` |
 
 Essas variáveis **não são parâmetros do job**. Valores ausentes ou incompatíveis bloqueiam a execução. Restrinja alteração de nó/job/script a administradores; as guardas não defendem contra um administrador Jenkins malicioso.
 
+O parâmetro `DIRECTORY_SERVER` é a expectativa enviada pelo PHP e vinculada à consulta, não uma seleção livre de DC: o runner exige igualdade exata com `ADCONSULTA_DIRECTORY_SERVER` do nó **antes de chamar Get-ADUser**, nos modos individual e relatório. O relatório inclui `data.directory_server`; o PHP exige correspondência com a consulta e a configuração atual antes de exibir ou exportar, inclusive para respostas em cache. Consultas antigas sem essa vinculação devem ser refeitas.
+
 Crie um job Pipeline dedicado e cole `runner/Jenkinsfile` integralmente. Ele valida host/identidade antes de limpar o workspace, materializa o script, transporta parâmetros por ambiente, serializa execuções e arquiva apenas `resultado.json`. A limpeza implica que esse workspace deve ser exclusivo do job. Não use o runner como comando genérico nem aceite credenciais do solicitante.
+
+Após a tentativa de arquivamento, um `finally` remove somente a cópia `resultado.json` do workspace; o artefato arquivado segue a retenção Jenkins. Falha de limpeza faz o build falhar; se o arquivamento também falhou, essa falha original é preservada e a falha adicional é registrada. Interrupção abrupta do agente pode impedir o `finally`; mantenha ACLs e procedimentos de limpeza para esse caso.
 
 Autorize a identidade de integração GLPI somente a ler e executar esse job, consultar fila/build e ler seus artefatos (incluindo permissões mínimas de leitura do Jenkins necessárias na instalação). Não conceda administração nem execução de scripts. O timeout inclui espera por executor, não a fila anterior ao início do pipeline. Falhas de aplicação são retornadas no JSON; `SUCCESS` do Jenkins, sozinho, não significa consulta bem-sucedida.
 
@@ -66,6 +71,8 @@ Autorize a identidade de integração GLPI somente a ler e executar esse job, co
 4. Disponibilize `ADCONSULTA_DIRECTORY_SERVER` ao processo PHP/web, com o **mesmo valor exato** configurado no nó Jenkins. Reinicie apenas o serviço pertinente se necessário. A ausência desabilita novas consultas; um DC inesperado invalida os diagnósticos recebidos.
 5. Instale e ative o plugin. Na página de configuração, informe URL HTTPS, usuário/token Jenkins e caminho do job. Por padrão, somente administradores com direito `config/UPDATE` podem usar o plugin; libere explicitamente os perfis centrais necessários. Isso não concede direito de configurar a integração.
 6. Use “Testar conexão”: consulta somente metadados do job, sem salvar nem executar consulta AD. Depois salve e faça uma consulta sintética autorizada para validar o fluxo completo.
+
+Ao mudar a origem Jenkins (protocolo, hostname ou porta efetiva), informe um token novo explicitamente, tanto ao salvar quanto ao testar sem salvar. Um campo vazio nunca encaminha o token salvo para outra origem. Mudanças apenas de caminho, caixa do hostname ou porta HTTPS explícita `443` mantêm a mesma origem e permitem preservar o token; HTTP continua proibido.
 
 A configuração opcional `GLPI_CONFIG_DIR/adconsulta.php` é lida pelo plugin; **nenhum arquivo de configuração é distribuído**. Prefira a interface administrativa para cifrar o token; configurações salvas nela prevalecem sobre esse arquivo. O valor do DC é administrado pelo ambiente, não pela interface.
 
@@ -94,7 +101,7 @@ node --check adconsulta/public/js/consulta.js
 python -B -m unittest discover -s tests -p test_runner.py -v
 ```
 
-Para os testes do runner, defina `TMPDIR` para um diretório temporário **existente e autorizado**. No Bash: `export TMPDIR=/caminho/temporario`. No PowerShell: `$env:TMPDIR = 'C:/caminho/temporario'`. Em sistemas sem `powershell.exe`, somente o teste de execução é explicitamente ignorado; os outros testes Python continuam. Os doubles impedem chamadas AD, inclusive nos cenários de erro. O teste de symlink da retenção informa um skip quando o sistema não permite criá-lo; não é evidência de validação de symlinks nessa plataforma.
+Para os testes do runner, defina `TMPDIR` para um diretório temporário **existente e autorizado**. No Bash: `export TMPDIR=/caminho/temporario`. No PowerShell: `$env:TMPDIR = 'C:/caminho/temporario'`. Em sistemas sem `powershell.exe`, os testes de execução do runner e da limpeza são explicitamente ignorados; os testes estáticos restantes continuam. Os doubles impedem chamadas AD, inclusive nos cenários de erro. A limpeza é executada localmente em fixtures que preservam arquivos vizinhos e uma cópia arquivada sintética; isso não equivale a executar o pipeline em Jenkins. O teste de symlink da retenção informa um skip quando o sistema não permite criá-lo; não é evidência de validação de symlinks nessa plataforma.
 
 `tests/tls.php` verifica opções estritas e validação do endpoint **sem handshake de rede**. Os testes PHP cobrem autorização, correlação, tipos/datas/limites, proteção do CSV, configuração e retenção. Rode também `php -l` em todos os PHP antes de empacotar. Não execute fixtures pela web.
 

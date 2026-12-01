@@ -4,6 +4,7 @@ param(
     [AllowEmptyString()][string]$Username = $env:USERNAME_TO_QUERY,
     [AllowEmptyString()][string]$RequestId = $env:REQUEST_ID,
     [AllowEmptyString()][string]$RequestedBy = $env:REQUESTED_BY,
+    [AllowEmptyString()][string]$DirectoryServer = $env:DIRECTORY_SERVER,
     [AllowEmptyString()][string]$QueryType = $(if ([string]::IsNullOrEmpty($env:QUERY_TYPE)) { 'single' } else { $env:QUERY_TYPE })
 )
 
@@ -97,11 +98,16 @@ try {
 
     $errorCode = 'AD_QUERY_FAILED'
     $errorMessage = 'Unable to read the directory. Contact the service operator.'
-    $directoryServer = $env:ADCONSULTA_DIRECTORY_SERVER
-    if ([string]::IsNullOrWhiteSpace($directoryServer) -or $directoryServer -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z') {
+    $operatorServer = $env:ADCONSULTA_DIRECTORY_SERVER
+    if ([string]::IsNullOrWhiteSpace($operatorServer) -or $operatorServer -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z') {
         $errorCode = 'INVALID_DIRECTORY_SERVER'
         $errorMessage = 'The operator must configure a directory endpoint.'
         throw 'Directory endpoint is not configured.'
+    }
+    if ([string]::IsNullOrWhiteSpace($DirectoryServer) -or $DirectoryServer -cne $operatorServer) {
+        $errorCode = 'DIRECTORY_SERVER_MISMATCH'
+        $errorMessage = 'The requested directory endpoint does not match the operator configuration.'
+        throw 'Directory endpoint mismatch.'
     }
     # Operator-selected DC; AD cmdlets use ADWS on 9389 automatically. -Server's port selects
     # the directory instance behind ADWS, not the ADWS transport port.
@@ -124,7 +130,7 @@ try {
             [pscustomobject]$row
         })
         $rows = @($rows | Sort-Object @{Expression = { $null -eq $_.password_expiry_utc }}, password_expiry_utc, sam_account_name)
-        $result.data = [ordered]@{ rows = $rows; total = $rows.Count }
+        $result.data = [ordered]@{ rows = $rows; total = $rows.Count; directory_server = $DirectoryServer }
         $result.status = 'ok'
     } else {
     $users = @(Get-ADUser -LDAPFilter ('(sAMAccountName={0})' -f $Username) `
