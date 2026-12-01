@@ -1,0 +1,53 @@
+name: Offline tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Install PHP CLI with cURL
+        run: sudo apt-get update && sudo apt-get install -y php-cli php-curl
+      - name: Exercise offline functionality
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          php tests/access.php
+          php tests/service.php adconsulta
+          php tests/settings.php
+          php tests/retention.php adconsulta
+          php tests/tls.php
+          node --check adconsulta/public/js/config.js
+          node --check adconsulta/public/js/consulta.js
+          python -B -m unittest discover -s tests -p test_runner.py -v
+  windows-runner:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Exercise Windows PowerShell runner with mocked directory
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: python -B -m unittest discover -s tests -p test_runner.py -v

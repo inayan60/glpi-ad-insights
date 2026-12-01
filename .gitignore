@@ -1,0 +1,17 @@
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.crt
+resultado.json
+__pycache__/
+.venv/
+node_modules/
+evidence/
+backups/
+*.pfx
+*.p12
+*.zip
+*.sqlite*
+*.db*
